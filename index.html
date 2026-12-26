@@ -65,9 +65,9 @@ function draw(now){
 }
 async function connect(){
   const server=await dev.gatt.connect();
-  const svc=await server.getPrimaryService(0xfff0);
-  tx=await svc.getCharacteristic(0xfff6);
-  const rx=await svc.getCharacteristic(0xfff7);
+  const svc=await server.getPrimaryService('0000fff0-0000-1000-8000-00805f9b34fb');
+  tx=await svc.getCharacteristic('0000fff6-0000-1000-8000-00805f9b34fb');
+  const rx=await svc.getCharacteristic('0000fff7-0000-1000-8000-00805f9b34fb');
   rx.oncharacteristicvaluechanged=e=>{const d=e.target.value;if(d.byteLength>=22&&d.getUint8(0)===9)reading(d.getUint8(21))};
   await rx.startNotifications();
   await tx.writeValue(frame(9,1,1));
@@ -75,12 +75,13 @@ async function connect(){
   try{await navigator.wakeLock.request('screen')}catch(e){}
 }
 $('go').onclick=async()=>{
+  let step='finding the band';
   if(!navigator.bluetooth)return say('This browser has no Bluetooth. Open this page in Bluefy.');
   try{
-    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xfff0]});
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:['0000fff0-0000-1000-8000-00805f9b34fb']});
     dev.addEventListener('gattserverdisconnected',()=>say('Disconnected. Tap Connect to resume.'));
-    say('Connecting…');await connect();
-  }catch(e){say('Could not connect: '+e.message)}
+    step='connecting';say('Connecting…');await connect();
+  }catch(e){say('v2: failed while '+step+': '+((e&&(e.message||e.name))||JSON.stringify(e)||String(e)))}
 };
 setInterval(tick,1000);tick();
 </script></body></html>
