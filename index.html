@@ -19,7 +19,7 @@ svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
 <svg id="chart" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
 <p>One point per minute, last 5 hours. Keep this screen open to record.</p>
 <button id="copy">Copy test log</button>
-<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v5</pre>
+<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v6</pre>
 <script>
 const $=id=>document.getElementById(id), KEY='hr-minutes', SPAN=5*3600e3;
 let history=[], recent=[], bucket=null, dev, tx, last=0;
@@ -69,15 +69,18 @@ function draw(now){
 const U=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
 const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-let lines=[],rxCount=0,busy=false,ready=false;
+let lines=[],started=0,seen='',rxCount=0,busy=false,ready=false;
 function log(m){
   lines.push(new Date().toLocaleTimeString()+' '+m);
   if(lines.length>40)lines.splice(8,1);
-  $('log').textContent='v5\n'+lines.join('\n');
+  $('log').textContent='v6\n'+lines.join('\n');
 }
 function onData(e){
   const d=e.target.value,a=new Uint8Array(d.buffer,d.byteOffset,d.byteLength);
-  if(++rxCount<=10||rxCount%30===0)log('got #'+rxCount+': '+hex(a));
+  rxCount++;
+  const hr=a[0]===9?a[21]:a[0]===0x28?a[2]:0;
+  const key=a[0]===0x28?hex(a.slice(0,8)):hr?'hr':'';
+  if(rxCount<=5||rxCount%60===0||(key&&key!==seen)){log('got #'+rxCount+': '+hex(a));if(key)seen=key}
   if(a[0]===9&&a.length>=22)reading(a[21]);
   if(a[0]===0x28&&a.length>2)reading(a[2]);
 }
@@ -93,7 +96,8 @@ async function start(){
   try{
     await send(frame(0x13));
     await send(frame(9,1,1));
-    await send(frame(0x28,1,1));
+    await send(frame(0x28,2,1));
+    started=Date.now();
   }finally{busy=false}
 }
 async function connect(){
@@ -133,6 +137,6 @@ $('copy').onclick=async()=>{
 };
 document.addEventListener('visibilitychange',()=>{if(document.hidden)store();else if(ready)wake()});
 setInterval(()=>{tick();store()},1000);
-setInterval(()=>{if(ready&&dev.gatt.connected&&Date.now()-last>10000)start().catch(e=>log('resend failed: '+why(e)))},15000);
+setInterval(()=>{if(ready&&dev.gatt.connected&&Date.now()-Math.max(last,started)>90000)start().catch(e=>log('resend failed: '+why(e)))},5000);
 tick();
 </script></body></html>
