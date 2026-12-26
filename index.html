@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Live heart rate</title>
+<style>
+:root{--bg:#fff;--ink:#172126;--mute:#5d6b72;--line:#d9e0e3;--hr:#c4213f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10181c;--ink:#eef3f5;--mute:#9aabb3;--line:#2b383e;--hr:#ff6b81}}
+body{margin:0 auto;max-width:480px;padding:calc(env(safe-area-inset-top) + 24px) 20px 32px;background:var(--bg);color:var(--ink);font-family:-apple-system,system-ui,sans-serif}
+h1{font-size:18px;margin:0}p{color:var(--mute);margin:8px 0}
+#bpm{font-size:120px;font-weight:200;color:var(--hr);line-height:1.1;font-variant-numeric:tabular-nums}
+button{width:100%;padding:16px;font-size:17px;border:0;border-radius:12px;background:var(--ink);color:var(--bg);margin:12px 0}
+svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
+</style></head><body>
+<h1>Heart rate</h1>
+<div id="bpm">--</div>
+<p>Last-minute average: <b id="avg">--</b> bpm</p>
+<button id="go">Connect band</button>
+<p id="status">Close the Hume app, then tap Connect.</p>
+<svg id="chart" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
+<p>One point per minute, last 5 hours. Keep this screen open to record.</p>
+<button id="copy">Copy test log</button>
+<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v7</pre>
+<script>
+const $=id=>document.getElementById(id), KEY='hr-minutes', SPAN=5*3600e3;
+let history=[], recent=[], bucket=null, dev, tx, last=0;
+try{history=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const say=m=>$('status').textContent=m;
+const mean=a=>Math.round(a.reduce((s,v)=>s+v,0)/a.length);
+
+function frame(cmd,...args){const f=new Uint8Array(16);f.set([cmd,...args]);f[15]=f.reduce((s,v)=>s+v,0)&255;return f}
+
+function store(){try{localStorage.setItem(KEY,JSON.stringify(history));localStorage.setItem(KEY+'-now',JSON.stringify(bucket))}catch(e){}}
+function save(){
+  if(!bucket)return;
+  history.push({t:bucket.m*60000,bpm:mean(bucket.v)});bucket=null;store();
+}
+try{bucket=JSON.parse(localStorage.getItem(KEY+'-now'))}catch(e){}
+function tick(){
+  const now=Date.now();
+  if(bucket&&Math.floor(now/60000)!==bucket.m)save();
+  history=history.filter(p=>p.t>now-SPAN);
+  recent=recent.filter(r=>r.t>now-60000);
+  $('avg').textContent=recent.length?mean(recent.map(r=>r.v)):'--';
+  if(now-last>5000)$('bpm').textContent='--';
+  draw(now);
+}
+function reading(bpm){
+  if(bpm<30||bpm>230)return;
+  const now=Date.now(),m=Math.floor(now/60000);
+  if(bucket&&bucket.m!==m)save();
+  bucket=bucket||{m,v:[]};bucket.v.push(bpm);
+  recent.push({t:now,v:bpm});last=now;
+  $('bpm').textContent=bpm;say('Live');
+}
+function draw(now){
+  const v=history.map(p=>p.bpm), lo=Math.min(50,...v)-5, hi=Math.max(110,...v)+5;
+  const x=t=>30+(t-(now-SPAN))/SPAN*300, y=b=>175-(b-lo)/(hi-lo)*165;
+  let s='';
+  for(let i=0;i<=4;i++){const b=Math.round(lo+(hi-lo)*i/4);
+    s+=`<line x1="30" x2="330" y1="${y(b)}" y2="${y(b)}" stroke="var(--line)"/><text x="0" y="${y(b)+4}">${b}</text>`}
+  for(let h=5;h>=0;h--)s+=`<text x="${x(now-h*3600e3)}" y="195" text-anchor="middle">${h?'-'+h+'h':'now'}</text>`;
+  history.forEach((p,i)=>{
+    const prev=history[i-1];
+    if(prev&&p.t-prev.t<=90000)s+=`<line x1="${x(prev.t)}" y1="${y(prev.bpm)}" x2="${x(p.t)}" y2="${y(p.bpm)}" stroke="var(--hr)" stroke-width="2"/>`;
+    s+=`<circle cx="${x(p.t)}" cy="${y(p.bpm)}" r="1.5" fill="var(--hr)"/>`;
+  });
+  $('chart').innerHTML=s;
+}
+const U=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
+const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let lines=[],started=0,seen='',rxCount=0,busy=false,ready=false;
+function log(m){
+  lines.push(new Date().toLocaleTimeString()+' '+m);
+  if(lines.length>40)lines.splice(8,1);
+  $('log').textContent='v7\n'+lines.join('\n');
+}
+function onData(e){
+  const d=e.target.value,a=new Uint8Array(d.buffer,d.byteOffset,d.byteLength);
+  rxCount++;
+  const hr=a[0]===9?a[21]:a[0]===0x28?a[2]:0;
+  const key=a[0]===0x28?hex(a.slice(0,8)):hr?'hr':'';
+  if(rxCount<=5||rxCount%60===0||(key&&key!==seen)){log('got #'+rxCount+': '+hex(a));if(key)seen=key}
+  if(a[0]===9&&a.length>=22)reading(a[21]);
+  if(a[0]===0x28&&a.length>2)reading(a[2]);
+}
+async function send(f){
+  const p=tx.properties||{};
+  if(p.writeWithoutResponse&&tx.writeValueWithoutResponse)await tx.writeValueWithoutResponse(f);
+  else await tx.writeValue(f);
+  log('sent '+hex(f.slice(0,3)));
+  await wait(500);
+}
+async function start(){
+  if(busy)return;busy=true;
+  try{
+    await send(frame(0x13));
+    await send(frame(9,1,1));
+    await send(frame(0x28,2,1));
+    started=Date.now();
+  }finally{busy=false}
+}
+async function connect(){
+  ready=false;
+  const server=await dev.gatt.connect();await wait(600);
+  const svc=await server.getPrimaryService(U('fff0'));
+  tx=await svc.getCharacteristic(U('fff6'));
+  const rx=await svc.getCharacteristic(U('fff7'));
+  for(const [n,c] of [['fff6',tx],['fff7',rx]]){
+    const p=c.properties||{};
+    log(n+' can: '+['write','writeWithoutResponse','notify','indicate'].filter(k=>p[k]).join(', '));
+  }
+  rx.addEventListener('characteristicvaluechanged',onData);
+  await rx.startNotifications();log('listening');
+  await wait(300);await start();ready=true;
+  say(last?'Live':'Connected. Waiting for a reading…');
+  wake();
+}
+async function wake(){try{await navigator.wakeLock.request('screen')}catch(e){}}
+const why=e=>(e&&(e.message||e.name))||JSON.stringify(e)||String(e);
+$('go').onclick=async()=>{
+  if(!navigator.bluetooth)return say('This browser has no Bluetooth. Open this page in Bluefy.');
+  let step='finding the band';$('go').disabled=true;
+  try{
+    if(dev&&dev.gatt.connected)dev.gatt.disconnect();
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[U('fff0')]});
+    log('picked: '+dev.name);
+    dev.addEventListener('gattserverdisconnected',onDrop);
+    step='connecting';say('Connecting…');await connect();
+  }catch(e){say('Failed while '+step+': '+why(e));log('error, '+step+': '+why(e))}
+  $('go').disabled=false;
+};
+function onDrop(){ready=false;log('disconnected');say('Disconnected. Tap Connect to resume.')}
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText($('log').textContent);$('copy').textContent='Copied'}
+  catch(e){$('copy').textContent='Press and hold the text below to copy'}
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)store();else if(ready)wake()});
+setInterval(()=>{tick();store()},1000);
+setInterval(()=>{if(ready&&dev.gatt.connected&&(last>started?Date.now()-last>15000:Date.now()-started>90000))start().catch(e=>log('resend failed: '+why(e)))},5000);
+tick();
+</script></body></html>
