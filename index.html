@@ -10,6 +10,8 @@ h1{font-size:18px;margin:0}p{color:var(--mute);margin:8px 0}
 #bpm{font-size:120px;font-weight:200;color:var(--hr);line-height:1.1;font-variant-numeric:tabular-nums}
 button{width:100%;padding:16px;font-size:17px;border:0;border-radius:12px;background:var(--ink);color:var(--bg);margin:12px 0}
 svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
+#zoom{display:flex;gap:8px}#zoom button{padding:8px;font-size:14px;background:none;color:var(--ink);border:1px solid var(--line)}#zoom button.on{background:var(--ink);color:var(--bg)}
+dl{display:grid;grid-template-columns:1fr auto;margin:8px 0}dt,dd{margin:0;padding:8px 0;border-bottom:1px solid var(--line)}dd{text-align:right;font-variant-numeric:tabular-nums}
 </style></head><body>
 <h1>Heart rate</h1>
 <div id="bpm">--</div>
@@ -17,10 +19,14 @@ svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
 <p>Last-minute average: <b id="avg">--</b> bpm</p>
 <button id="go">Connect band</button>
 <p id="status">Close the Hume app, then tap Connect.</p>
-<svg id="chart" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
-<p>One point per minute, last 5 hours. Keep this screen open to record.</p>
+<div id="zoom"><button data-m="15">15 min</button><button data-m="60">1 hour</button><button data-m="300" class="on">5 hours</button></div>
+<svg id="chart" style="touch-action:pan-y;user-select:none;-webkit-user-select:none" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
+<p>Pinch or tap to zoom, drag to move back in time. One point per minute. Keep this screen open to record.</p>
+<h1>Other readings</h1>
+<dl id="stats"></dl>
+<p>HRV, stress, SpO2 and blood pressure come from the last full measurement. These are unofficial band estimates, not medical readings.</p>
 <button id="copy">Copy test log</button>
-<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v8</pre>
+<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v9</pre>
 <script>
 const $=id=>document.getElementById(id), KEY='hr-minutes', SPAN=5*3600e3;
 let history=[], recent=[], bucket=null, dev, tx, last=0;
@@ -53,20 +59,67 @@ function reading(bpm){
   recent.push({t:now,v:bpm});last=now;
   $('bpm').textContent=bpm;say('Live');
 }
+let win=SPAN,off=0;
 function draw(now){
-  const v=history.map(p=>p.bpm), lo=Math.min(50,...v)-5, hi=Math.max(110,...v)+5;
-  const x=t=>30+(t-(now-SPAN))/SPAN*300, y=b=>175-(b-lo)/(hi-lo)*165;
+  const end=now-off,from=end-win;
+  const pts=history.filter(p=>p.t>=from&&p.t<=end);
+  const v=pts.map(p=>p.bpm),lo=v.length?Math.min(...v)-5:50,hi=v.length?Math.max(...v)+5:110;
+  const x=t=>30+(t-from)/win*300,y=b=>175-(b-lo)/(hi-lo)*165;
   let s='';
-  for(let i=0;i<=4;i++){const b=Math.round(lo+(hi-lo)*i/4);
-    s+=`<line x1="30" x2="330" y1="${y(b)}" y2="${y(b)}" stroke="var(--line)"/><text x="0" y="${y(b)+4}">${b}</text>`}
-  for(let h=5;h>=0;h--)s+=`<text x="${x(now-h*3600e3)}" y="195" text-anchor="middle">${h?'-'+h+'h':'now'}</text>`;
-  history.forEach((p,i)=>{
-    const prev=history[i-1];
-    if(prev&&p.t-prev.t<=90000)s+=`<line x1="${x(prev.t)}" y1="${y(prev.bpm)}" x2="${x(p.t)}" y2="${y(p.bpm)}" stroke="var(--hr)" stroke-width="2"/>`;
-    s+=`<circle cx="${x(p.t)}" cy="${y(p.bpm)}" r="1.5" fill="var(--hr)"/>`;
+  for(let i=0;i<=4;i++){const b=lo+(hi-lo)*i/4;
+    s+=`<line x1="30" x2="330" y1="${y(b)}" y2="${y(b)}" stroke="var(--line)"/><text x="0" y="${y(b)+4}">${Math.round(b)}</text>`}
+  for(let i=0;i<=3;i++){const t=from+win*i/3;
+    s+=`<text x="${x(t)}" y="195" text-anchor="${i===0?'start':i===3?'end':'middle'}">${new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</text>`}
+  pts.forEach((p,i)=>{
+    const q=pts[i-1];
+    if(q&&p.t-q.t<=90000)s+=`<line x1="${x(q.t)}" y1="${y(q.bpm)}" x2="${x(p.t)}" y2="${y(p.bpm)}" stroke="var(--hr)" stroke-width="2"/>`;
+    s+=`<circle cx="${x(p.t)}" cy="${y(p.bpm)}" r="${win<=900e3?4:win<=3600e3?2.5:1.5}" fill="var(--hr)"/>`;
   });
   $('chart').innerHTML=s;
 }
+function view(w,o){
+  win=Math.min(SPAN,Math.max(5*60e3,w));off=Math.min(SPAN-win,Math.max(0,o));
+  for(const b of document.querySelectorAll('#zoom button'))b.className=b.dataset.m*60e3===win?'on':'';
+  draw(Date.now());
+}
+for(const b of document.querySelectorAll('#zoom button'))b.onclick=()=>view(b.dataset.m*60e3,0);
+const fingers=new Map();
+const gap=()=>{const[p,q]=[...fingers.values()];return Math.abs(p-q)||1};
+const c=$('chart');
+c.onpointerdown=e=>{fingers.set(e.pointerId,e.clientX);try{c.setPointerCapture(e.pointerId)}catch(_){}};
+c.onpointermove=e=>{
+  if(!fingers.has(e.pointerId))return;
+  const old=fingers.get(e.pointerId),before=fingers.size===2&&gap();
+  fingers.set(e.pointerId,e.clientX);
+  if(before)view(win*before/gap(),off);
+  else if(fingers.size===1)view(win,off+(e.clientX-old)/(c.clientWidth||340)*win*340/300);
+};
+c.onpointerup=c.onpointercancel=e=>fingers.delete(e.pointerId);
+const stats={};
+function stat(k,v){
+  stats[k]=v;
+  $('stats').innerHTML=['Steps','Calories','Distance','Active time (unit unknown)','Skin temperature','Band battery','HRV','Stress','SpO2','Blood pressure estimate']
+    .map(k=>`<dt>${k}</dt><dd>${stats[k]??'--'}</dd>`).join('');
+}
+function extras(a){
+  const u32=i=>(a[i]|a[i+1]<<8|a[i+2]<<16|a[i+3]<<24)>>>0;
+  if(a[0]===0x13)stat('Band battery',a[1]+'%');
+  if(a[0]===9&&a.length>=24){
+    stat('Steps',u32(1).toLocaleString());
+    stat('Calories',Math.round(u32(5)/100)+' kcal');
+    stat('Distance',(u32(9)/100*0.621371).toFixed(2)+' mi');
+    stat('Active time (unit unknown)',u32(13));
+    const t=(a[22]|a[23]<<8)/10;
+    if(t)stat('Skin temperature',(t*9/5+32).toFixed(1)+' °F');
+  }
+  if(a[0]===0x28&&a.length>=8){
+    if(a[3])stat('SpO2',a[3]+'%');
+    if(a[4])stat('HRV',a[4]);
+    if(a[5])stat('Stress',a[5]);
+    if(a[6]&&a[7])stat('Blood pressure estimate',a[6]+'/'+a[7]);
+  }
+}
+stat();
 const U=n=>`0000${n}-0000-1000-8000-00805f9b34fb`;
 const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -74,11 +127,11 @@ let lines=[],started=0,seen='',rxCount=0,busy=false,ready=false;
 function log(m){
   lines.push(new Date().toLocaleTimeString()+' '+m);
   if(lines.length>40)lines.splice(8,1);
-  $('log').textContent='v8\n'+lines.join('\n');
+  $('log').textContent='v9\n'+lines.join('\n');
 }
 function onData(e){
   const d=e.target.value,a=new Uint8Array(d.buffer,d.byteOffset,d.byteLength);
-  rxCount++;
+  rxCount++;extras(a);
   const hr=a[0]===9?a[21]:a[0]===0x28?a[2]:0;
   const key=a[0]===0x28?hex(a.slice(0,8)):hr?'hr':'';
   if(rxCount<=5||rxCount%60===0||(key&&key!==seen)){log('got #'+rxCount+': '+hex(a));if(key)seen=key}
