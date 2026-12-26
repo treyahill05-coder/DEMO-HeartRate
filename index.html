@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Live heart rate</title>
+<style>
+:root{--bg:#fff;--ink:#172126;--mute:#5d6b72;--line:#d9e0e3;--hr:#c4213f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10181c;--ink:#eef3f5;--mute:#9aabb3;--line:#2b383e;--hr:#ff6b81}}
+body{margin:0 auto;max-width:480px;padding:calc(env(safe-area-inset-top) + 24px) 20px 32px;background:var(--bg);color:var(--ink);font-family:-apple-system,system-ui,sans-serif}
+h1{font-size:18px;margin:0}p{color:var(--mute);margin:8px 0}
+#bpm{font-size:120px;font-weight:200;color:var(--hr);line-height:1.1;font-variant-numeric:tabular-nums}
+button{width:100%;padding:16px;font-size:17px;border:0;border-radius:12px;background:var(--ink);color:var(--bg);margin:12px 0}
+svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
+</style></head><body>
+<h1>Heart rate</h1>
+<div id="bpm">--</div>
+<p>Last-minute average: <b id="avg">--</b> bpm</p>
+<button id="go">Connect band</button>
+<p id="status">Close the Hume app, then tap Connect.</p>
+<svg id="chart" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
+<p>One point per minute, last 5 hours. Keep this screen open to record.</p>
+<script>
+const $=id=>document.getElementById(id), KEY='hr-minutes', SPAN=5*3600e3;
+let history=[], recent=[], bucket=null, dev, tx, last=0;
+try{history=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const say=m=>$('status').textContent=m;
+const mean=a=>Math.round(a.reduce((s,v)=>s+v,0)/a.length);
+
+function frame(cmd,...args){const f=new Uint8Array(16);f.set([cmd,...args]);f[15]=f.reduce((s,v)=>s+v,0)&255;return f}
+
+function save(){
+  if(!bucket||!bucket.v.length)return;
+  history.push({t:bucket.m*60000,bpm:mean(bucket.v)});bucket=null;
+  try{localStorage.setItem(KEY,JSON.stringify(history))}catch(e){}
+}
+function tick(){
+  const now=Date.now();
+  if(bucket&&Math.floor(now/60000)!==bucket.m)save();
+  history=history.filter(p=>p.t>now-SPAN);
+  recent=recent.filter(r=>r.t>now-60000);
+  $('avg').textContent=recent.length?mean(recent.map(r=>r.v)):'--';
+  if(now-last>5000)$('bpm').textContent='--';
+  draw(now);
+}
+function reading(bpm){
+  if(bpm<30||bpm>230)return;
+  const now=Date.now(),m=Math.floor(now/60000);
+  if(bucket&&bucket.m!==m)save();
+  bucket=bucket||{m,v:[]};bucket.v.push(bpm);
+  recent.push({t:now,v:bpm});last=now;
+  $('bpm').textContent=bpm;say('Live');
+}
+function draw(now){
+  const v=history.map(p=>p.bpm), lo=Math.min(50,...v)-5, hi=Math.max(110,...v)+5;
+  const x=t=>30+(t-(now-SPAN))/SPAN*300, y=b=>175-(b-lo)/(hi-lo)*165;
+  let s='';
+  for(let i=0;i<=4;i++){const b=Math.round(lo+(hi-lo)*i/4);
+    s+=`<line x1="30" x2="330" y1="${y(b)}" y2="${y(b)}" stroke="var(--line)"/><text x="0" y="${y(b)+4}">${b}</text>`}
+  for(let h=5;h>=0;h--)s+=`<text x="${x(now-h*3600e3)}" y="195" text-anchor="middle">${h?'-'+h+'h':'now'}</text>`;
+  history.forEach((p,i)=>{
+    const prev=history[i-1];
+    if(prev&&p.t-prev.t<=90000)s+=`<line x1="${x(prev.t)}" y1="${y(prev.bpm)}" x2="${x(p.t)}" y2="${y(p.bpm)}" stroke="var(--hr)" stroke-width="2"/>`;
+    s+=`<circle cx="${x(p.t)}" cy="${y(p.bpm)}" r="1.5" fill="var(--hr)"/>`;
+  });
+  $('chart').innerHTML=s;
+}
+async function connect(){
+  const server=await dev.gatt.connect();
+  const svc=await server.getPrimaryService(0xfff0);
+  tx=await svc.getCharacteristic(0xfff6);
+  const rx=await svc.getCharacteristic(0xfff7);
+  rx.oncharacteristicvaluechanged=e=>{const d=e.target.value;if(d.byteLength>=22&&d.getUint8(0)===9)reading(d.getUint8(21))};
+  await rx.startNotifications();
+  await tx.writeValue(frame(9,1,1));
+  say('Connected. Waiting for a reading…');
+  try{await navigator.wakeLock.request('screen')}catch(e){}
+}
+$('go').onclick=async()=>{
+  if(!navigator.bluetooth)return say('This browser has no Bluetooth. Open this page in Bluefy.');
+  try{
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xfff0]});
+    dev.addEventListener('gattserverdisconnected',()=>say('Disconnected. Tap Connect to resume.'));
+    say('Connecting…');await connect();
+  }catch(e){say('Could not connect: '+e.message)}
+};
+setInterval(tick,1000);tick();
+</script></body></html>
