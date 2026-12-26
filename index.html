@@ -13,13 +13,14 @@ svg{width:100%;height:auto}text{fill:var(--mute);font-size:11px}
 </style></head><body>
 <h1>Heart rate</h1>
 <div id="bpm">--</div>
+<p id="age">No reading yet</p>
 <p>Last-minute average: <b id="avg">--</b> bpm</p>
 <button id="go">Connect band</button>
 <p id="status">Close the Hume app, then tap Connect.</p>
 <svg id="chart" viewBox="0 0 340 200" role="img" aria-label="Heart rate over the last 5 hours"></svg>
 <p>One point per minute, last 5 hours. Keep this screen open to record.</p>
 <button id="copy">Copy test log</button>
-<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v7</pre>
+<pre id="log" style="font-size:11px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text">v8</pre>
 <script>
 const $=id=>document.getElementById(id), KEY='hr-minutes', SPAN=5*3600e3;
 let history=[], recent=[], bucket=null, dev, tx, last=0;
@@ -41,7 +42,7 @@ function tick(){
   history=history.filter(p=>p.t>now-SPAN);
   recent=recent.filter(r=>r.t>now-60000);
   $('avg').textContent=recent.length?mean(recent.map(r=>r.v)):'--';
-  if(now-last>5000)$('bpm').textContent='--';
+  if(last){const a=Math.round((now-last)/1000);$('age').textContent=a<5?'Live':'Last reading '+(a<60?a+' seconds':Math.floor(a/60)+' min')+' ago'}
   draw(now);
 }
 function reading(bpm){
@@ -73,7 +74,7 @@ let lines=[],started=0,seen='',rxCount=0,busy=false,ready=false;
 function log(m){
   lines.push(new Date().toLocaleTimeString()+' '+m);
   if(lines.length>40)lines.splice(8,1);
-  $('log').textContent='v7\n'+lines.join('\n');
+  $('log').textContent='v8\n'+lines.join('\n');
 }
 function onData(e){
   const d=e.target.value,a=new Uint8Array(d.buffer,d.byteOffset,d.byteLength);
